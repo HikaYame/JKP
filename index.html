@@ -733,9 +733,30 @@
   function compileMath(raw, is3D) {
     if (!raw || !raw.trim()) return { kind: 'empty', fn: null, params: [] };
 
-    const ptMatch = raw.trim().match(/^(?:([A-Za-z][A-Za-z0-9]*)\s*=?\s*)?\(\s*([^;()]+)\s*[;,]\s*([^;()]+)(?:\s*[;,]\s*([^;()]+))?\s*\)$/);
+    // Hỗ trợ Vectơ 3D: u[1; 2; 3] hoặc u = [1; 2; 3]
+    if (is3D) {
+      const vecMatch = raw.trim().match(/^(?:([A-Za-z][A-Za-z0-9]*)\s*=?\s*)?\[\s*([^;\[\]]+)\s*[;,]\s*([^;\[\]]+)\s*[;,]\s*([^;\[\]]+)\s*\]$/);
+      if (vecMatch) {
+        const label = vecMatch[1] || 'u';
+        const c1 = compileScalar(vecMatch[2], true);
+        const c2 = compileScalar(vecMatch[3], true);
+        const c3 = compileScalar(vecMatch[4], true);
+        const params = Array.from(new Set([...c1.params, ...c2.params, ...c3.params]));
+        return { kind: 'vector', label, ptFns: [c1.fn, c2.fn, c3.fn], params };
+      }
+    }
+
+    const ptMatch = raw.trim().match(/^(?:([A-Za-z][A-Za-z0-9]*)\s*[:=]?\s*)?\(\s*([^;()]+)\s*[;,]\s*([^;()]+)(?:\s*[;,]\s*([^;()]+))?\s*\)$/);
     if (ptMatch) {
-      const label = ptMatch[1] || 'A';
+      const label = ptMatch[1] || (is3D ? 'A' : 'A');
+      // Nếu trong Oxyz có biến t (đường thẳng tham số: d: (1+t; 2-t; 2*t))
+      if (is3D && ptMatch[4] !== undefined && /\bt\b/i.test(ptMatch[2] + ';' + ptMatch[3] + ';' + ptMatch[4])) {
+        const c1 = compileParametricT(ptMatch[2]);
+        const c2 = compileParametricT(ptMatch[3]);
+        const c3 = compileParametricT(ptMatch[4]);
+        const params = Array.from(new Set([...c1.params, ...c2.params, ...c3.params]));
+        return { kind: 'line3d', label: ptMatch[1] || 'd', ptFns: [c1.fn, c2.fn, c3.fn], params };
+      }
       const c1 = compileScalar(ptMatch[2], is3D);
       const c2 = compileScalar(ptMatch[3], is3D);
       const c3 = ptMatch[4] !== undefined ? compileScalar(ptMatch[4], is3D) : null;
@@ -906,6 +927,11 @@
     compiled(0.5, 0.5, testP);
 
     return { fn: compiled, params: Array.from(usedParams) };
+  }
+
+  function compileParametricT(raw) {
+    const c = compileScalar(raw.replace(/\bt\b/gi, 'x'), false);
+    return { fn: (t, P) => c.fn(t, 0, P), params: c.params };
   }
 
   function compileScalar3D(raw) {
@@ -1153,7 +1179,7 @@
               <span class="fn-prefix" style="color:${f.color}">${f.kind === 'point' ? 'Điểm' : (State.mode === '2D' ? `y${idx + 1}=` : `z${idx + 1}=`)}</span>
               <input type="text" class="fn-input" id="inp-${f.id}" value="${f.expr}"
                 autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
-                placeholder="${State.mode === '2D' ? 'Nhập hàm hoặc A(x; y)...' : 'Nhập hàm z hoặc A(x; y; z)...'}" data-act="expr" data-id="${f.id}">
+                placeholder="${State.mode === '2D' ? 'Hàm f(x) hoặc A(x; y)...' : 'z=f(x,y), ax+by+cz=d, A(x;y;z), u[x;y;z], d:(1+t;t;2t)...'}" data-act="expr" data-id="${f.id}">
               <button type="button" class="icon-btn ${f.vis ? '' : 'off'}" data-act="vis" data-id="${f.id}" title="Ẩn/Hiện">👁</button>
               <button type="button" class="icon-btn del" data-act="del" data-id="${f.id}" title="Xóa">✕</button>
             </div>
@@ -1448,21 +1474,32 @@
     }
     ctx.stroke();
 
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = projMode ? 2.4 : 1.75;
-    ctx.beginPath();
-    if (oy >= 0 && oy <= h) { ctx.moveTo(0, oy); ctx.lineTo(w, oy); }
-    if (ox >= 0 && ox <= w) { ctx.moveTo(ox, 0); ctx.lineTo(ox, h); }
-    ctx.stroke();
+    const axisLw = projMode ? 2.4 : 1.85;
+    // Trục Ox (Đỏ - đồng bộ với Oxyz)
+    if (oy >= 0 && oy <= h) {
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = axisLw;
+      ctx.beginPath();
+      ctx.moveTo(0, oy); ctx.lineTo(w, oy);
+      ctx.stroke();
+    }
+    // Trục Oy (Xanh lá - đồng bộ với Oxyz)
+    if (ox >= 0 && ox <= w) {
+      ctx.strokeStyle = '#16a34a';
+      ctx.lineWidth = axisLw;
+      ctx.beginPath();
+      ctx.moveTo(ox, 0); ctx.lineTo(ox, h);
+      ctx.stroke();
+    }
 
-    ctx.fillStyle = '#475569';
     ctx.font = projMode ? '700 13px ui-monospace, SFMono-Regular, Menlo, monospace' : '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     const labelY = Math.min(Math.max(oy + 5, 6), h - 20);
 
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#dc2626';
+    ctx.fillStyle = '#dc2626';
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
     for (let v = Math.floor(xMin / step) * step; v <= xMax; v += step) {
       if (Math.abs(v) < step * 1e-4) continue;
@@ -1472,10 +1509,14 @@
         ctx.fillText(fmtTick(v), px, labelY);
       }
     }
+    ctx.stroke();
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const labelX = Math.min(Math.max(ox + 7, 6), w - 36);
+    ctx.strokeStyle = '#16a34a';
+    ctx.fillStyle = '#16a34a';
+    ctx.beginPath();
     for (let v = Math.floor(yMin / step) * step; v <= yMax; v += step) {
       if (Math.abs(v) < step * 1e-4) continue;
       const py = oy - v * sy;
@@ -1486,19 +1527,21 @@
     }
     ctx.stroke();
 
-    ctx.fillStyle = '#0f172a';
     ctx.font = projMode ? 'italic 700 17px Georgia, serif' : 'italic 700 14px Georgia, serif';
     if (oy >= 0 && oy <= h) {
+      ctx.fillStyle = '#dc2626';
       ctx.beginPath(); ctx.moveTo(w - 2, oy); ctx.lineTo(w - 11, oy - 4.5); ctx.lineTo(w - 11, oy + 4.5); ctx.fill();
       ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
       ctx.fillText('x', w - 8, Math.max(oy - 8, 18));
     }
     if (ox >= 0 && ox <= w) {
+      ctx.fillStyle = '#16a34a';
       ctx.beginPath(); ctx.moveTo(ox, 2); ctx.lineTo(ox - 4.5, 11); ctx.lineTo(ox + 4.5, 11); ctx.fill();
       ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillText('y', Math.min(ox + 8, w - 18), 6);
     }
     if (ox > 10 && ox < w - 10 && oy > 10 && oy < h - 10) {
+      ctx.fillStyle = '#0f172a';
       ctx.textAlign = 'right'; ctx.textBaseline = 'top';
       ctx.fillText('O', ox - 6, oy + 5);
     }
@@ -1785,9 +1828,11 @@
     const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
     const sc = zm * (Math.min(w, h) / 620);
-    const camDist = 28; // Khoảng cách phối cảnh chuẩn mắt người
+    const camDist = 28;
 
-    // Phép chiếu phối cảnh (Perspective Projection) theo chuẩn GeoGebra 3D + trục SGK Việt Nam
+    // Vector đơn vị hướng từ O về phía Camera
+    const camVx = cyaw * cp, camVy = syaw * cp, camVz = sp;
+
     const proj = (x, y, z) => {
       const sx = y * cyaw - x * syaw;
       const d1 = x * cyaw + y * syaw;
@@ -1797,52 +1842,14 @@
       return { x: cx + sx * sc * persp, y: cy + sy * sc * persp, d: depth };
     };
 
-    // Nguồn sáng ảo từ góc trên-phải-trước (đã chuẩn hóa)
     const lx = 0.44, ly = 0.36, lz = 0.82;
 
-    // Vẽ khung hộp giới hạn Clipping Box mờ [-L, L]^3 để định vị không gian
-    ctx.save();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-    ctx.lineWidth = 0.9;
-    const boxEdges = [
-      [[-L,-L,-L],[L,-L,-L]], [[L,-L,-L],[L,L,-L]], [[L,L,-L],[-L,L,-L]], [[-L,L,-L],[-L,-L,-L]],
-      [[-L,-L,L],[L,-L,L]],   [[L,-L,L],[L,L,L]],   [[L,L,L],[-L,L,L]],   [[-L,L,L],[-L,-L,L]],
-      [[-L,-L,-L],[-L,-L,L]], [[L,-L,-L],[L,-L,L]], [[L,L,-L],[L,L,L]],   [[-L,L,-L],[-L,L,L]]
-    ];
-    ctx.beginPath();
-    for (let e = 0; e < boxEdges.length; e++) {
-      const p0 = proj(boxEdges[e][0][0], boxEdges[e][0][1], boxEdges[e][0][2]);
-      const p1 = proj(boxEdges[e][1][0], boxEdges[e][1][1], boxEdges[e][1][2]);
-      ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y);
-    }
-    ctx.stroke();
-    ctx.restore();
-
-    const prims = [];
-
-    // 1. Mặt phẳng đáy (Oxy) xám trung tính bán trong suốt
-    const FG = 6;
-    const fStep = (2 * L) / FG;
-    for (let i = 0; i < FG; i++) {
-      const x0 = xMin + i * fStep, x1 = x0 + fStep;
-      for (let j = 0; j < FG; j++) {
-        const y0 = yMin + j * fStep, y1 = y0 + fStep;
-        const a = proj(x0, y0, 0), b = proj(x1, y0, 0), c = proj(x1, y1, 0), d = proj(x0, y1, 0);
-        prims.push({
-          t: 'poly', pts: [a, b, c, d],
-          fill: 'rgba(203, 213, 225, 0.28)',
-          stroke: 'rgba(148, 163, 184, 0.55)',
-          lw: 0.85,
-          z: (a.d + b.d + c.d + d.d) * 0.25
-        });
-      }
-    }
-
-    // 2. Mặt phẳng & Mặt cong 3D với cắt khung hình & đổ bóng nguồn sáng ảo
-    const fast = State.isInteracting || isAnimating();
-    const G = fast ? 14 : 24;
-    const dx = (xMax - xMin) / G, dy = (yMax - yMin) / G;
+    // Thu thập các mặt phẳng & mặt cong đang bật để kiểm tra che khuất động (nét đứt)
+    const activePlanes = [];
+    const activeSurfaces = [];
     const pts3D = [];
+    const vecs3D = [];
+    const lines3D = [];
 
     for (let idx = 0; idx < State.list3D.length; idx++) {
       const it = State.list3D[idx];
@@ -1850,62 +1857,150 @@
       if (it.kind === 'point' && it.ptFns) {
         const px = it.ptFns[0](0, 0, P), py = it.ptFns[1](0, 0, P), pz = it.ptFns[2](0, 0, P);
         if (isFinite(px) && isFinite(py) && isFinite(pz)) pts3D.push({ it, px, py, pz });
-        continue;
+      } else if (it.kind === 'vector' && it.ptFns) {
+        const px = it.ptFns[0](0, 0, P), py = it.ptFns[1](0, 0, P), pz = it.ptFns[2](0, 0, P);
+        if (isFinite(px) && isFinite(py) && isFinite(pz)) vecs3D.push({ it, px, py, pz });
+      } else if (it.kind === 'line3d' && it.ptFns) {
+        lines3D.push(it);
+      } else if (it.kind === 'plane' && it.planeCoefFn) {
+        activePlanes.push({ it, cf: it.planeCoefFn(P) });
+      } else if (it.kind === 'fn' && it.fn) {
+        activeSurfaces.push(it);
       }
+    }
 
+    // Kiểm tra một điểm (x, y, z) có bị che khuất bởi mặt đáy (Oxy), mặt phẳng hay mặt cong không
+    const isOccluded = (x, y, z) => {
+      // Bị che bởi mặt đáy Oxy (z = 0, x,y trong [-L, L])
+      if (Math.abs(camVz) > 1e-4) {
+        const tOxy = -z / camVz;
+        if (tOxy > 0.04) {
+          const hx = x + tOxy * camVx, hy = y + tOxy * camVy;
+          if (Math.abs(hx) <= L + 0.05 && Math.abs(hy) <= L + 0.05) return true;
+        }
+      }
+      // Bị che bởi các mặt phẳng đang hiển thị
+      for (let i = 0; i < activePlanes.length; i++) {
+        const cf = activePlanes[i].cf;
+        const denom = cf.a * camVx + cf.b * camVy + cf.c * camVz;
+        if (Math.abs(denom) > 1e-5) {
+          const tHit = -(cf.a * x + cf.b * y + cf.c * z + cf.d) / denom;
+          if (tHit > 0.05) {
+            const hx = x + tHit * camVx, hy = y + tHit * camVy, hz = z + tHit * camVz;
+            if (Math.abs(hx) <= L + 0.05 && Math.abs(hy) <= L + 0.05 && Math.abs(hz) <= L + 0.05) return true;
+          }
+        }
+      }
+      // Bị che bởi mặt cong z = f(x, y)
+      for (let i = 0; i < activeSurfaces.length; i++) {
+        if (Math.abs(x) <= L && Math.abs(y) <= L) {
+          const fz = activeSurfaces[i].fn(x, y, P);
+          if (isFinite(fz) && ((camVz > 0 && z < fz - 0.08) || (camVz < 0 && z > fz + 0.08))) return true;
+        }
+      }
+      return false;
+    };
+
+    // Vẽ đường thẳng 3D tự động tách đoạn nét liền / nét đứt theo che khuất động
+    const drawSmartSegment = (pA, pB, color, lw, segs = 16) => {
+      for (let s = 0; s < segs; s++) {
+        const t0 = s / segs, t1 = (s + 1) / segs;
+        const x0 = pA[0] + (pB[0] - pA[0]) * t0, y0 = pA[1] + (pB[1] - pA[1]) * t0, z0 = pA[2] + (pB[2] - pA[2]) * t0;
+        const x1 = pA[0] + (pB[0] - pA[0]) * t1, y1 = pA[1] + (pB[1] - pA[1]) * t1, z1 = pA[2] + (pB[2] - pA[2]) * t1;
+        const occ = isOccluded(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1));
+        const s0 = proj(x0, y0, z0), s1 = proj(x1, y1, z1);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = occ ? Math.max(1.2, lw * 0.85) : lw;
+        if (occ) { ctx.setLineDash([5, 4]); ctx.globalAlpha = 0.72; }
+        ctx.beginPath();
+        ctx.moveTo(s0.x, s0.y);
+        ctx.lineTo(s1.x, s1.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
+
+    const prims = [];
+    // Tách riêng mặt đáy (Oxy) kiểu GeoGebra mượt mà (không kẻ ô thô) với gradient mờ dần ở viền
+    const drawOxyFloor = () => {
+      const FL = L + 0.6;
+      const f0 = proj(-FL, -FL, 0), f1 = proj(FL, -FL, 0), f2 = proj(FL, FL, 0), f3 = proj(-FL, FL, 0);
+      const fCenter = proj(0, 0, 0);
+      const rad = Math.max(Math.hypot(f0.x - fCenter.x, f0.y - fCenter.y), Math.hypot(f1.x - fCenter.x, f1.y - fCenter.y), 60);
+      const grad = ctx.createRadialGradient(fCenter.x, fCenter.y, rad * 0.15, fCenter.x, fCenter.y, rad * 0.98);
+      grad.addColorStop(0, 'rgba(203, 213, 225, 0.44)');
+      grad.addColorStop(0.75, 'rgba(203, 213, 225, 0.28)');
+      grad.addColorStop(1, 'rgba(226, 232, 240, 0.05)');
+      ctx.save();
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(f0.x, f0.y); ctx.lineTo(f1.x, f1.y); ctx.lineTo(f2.x, f2.y); ctx.lineTo(f3.x, f3.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // 2. Mặt phẳng & Mặt cong 3D
+    const fast = State.isInteracting || isAnimating();
+    const G = fast ? 14 : 24;
+    const dx = (xMax - xMin) / G, dy = (yMax - yMin) / G;
+
+    for (let i = 0; i < activePlanes.length; i++) {
+      const { it, cf } = activePlanes[i];
+      if (!it._shades || it._shadeColor !== it.color) {
+        it._shades = makeShadeBuckets(it.color);
+        it._shadeColor = it.color;
+      }
+      const clipped = clipPlaneToBox(cf.a, cf.b, cf.c, cf.d, L);
+      if (clipped) {
+        const pPts = clipped.pts.map(p => proj(p[0], p[1], p[2]));
+        const zAvg = pPts.reduce((s, p) => s + p.d, 0) / pPts.length;
+        const dot = Math.abs(clipped.nx * lx + clipped.ny * ly + clipped.nz * lz);
+        const bIdx = Math.max(0, Math.min(7, Math.floor(dot * 7.99)));
+        prims.push({
+          t: 'poly', pts: pPts,
+          fill: it._shades[bIdx],
+          stroke: it.color,
+          lw: projMode ? 2.0 : 1.4,
+          z: zAvg
+        });
+      }
+    }
+
+    for (let i = 0; i < activeSurfaces.length; i++) {
+      const it = activeSurfaces[i];
+      const fn = it.fn;
       if (!it._shades || it._shadeColor !== it.color) {
         it._shades = makeShadeBuckets(it.color);
         it._shadeColor = it.color;
       }
       const shades = it._shades;
-
-      if (it.kind === 'plane' && it.planeCoefFn) {
-        const cf = it.planeCoefFn(P);
-        const clipped = clipPlaneToBox(cf.a, cf.b, cf.c, cf.d, L);
-        if (clipped) {
-          const pPts = clipped.pts.map(p => proj(p[0], p[1], p[2]));
-          const zAvg = pPts.reduce((s, p) => s + p.d, 0) / pPts.length;
-          const dot = Math.abs(clipped.nx * lx + clipped.ny * ly + clipped.nz * lz);
-          const bIdx = Math.max(0, Math.min(7, Math.floor(dot * 7.99)));
-          prims.push({
-            t: 'poly', pts: pPts,
-            fill: shades[bIdx],
-            stroke: it.color,
-            lw: projMode ? 2.0 : 1.5,
-            z: zAvg
-          });
-        }
-        continue;
-      }
-
-      if (it.kind !== 'fn' || !it.fn) continue;
-      const fn = it.fn;
       const grid = new Array(G + 1);
       const zGrid = new Array(G + 1);
 
-      for (let i = 0; i <= G; i++) {
+      for (let ii = 0; ii <= G; ii++) {
         const row = new Array(G + 1);
         const zRow = new Array(G + 1);
-        const x = xMin + i * dx;
-        for (let j = 0; j <= G; j++) {
-          const y = yMin + j * dy;
+        const x = xMin + ii * dx;
+        for (let jj = 0; jj <= G; jj++) {
+          const y = yMin + jj * dy;
           const z = fn(x, y, P);
-          zRow[j] = z;
-          row[j] = (isFinite(z) && Math.abs(z) <= zLim * 1.15) ? proj(x, y, z) : null;
+          zRow[jj] = z;
+          row[jj] = (isFinite(z) && Math.abs(z) <= zLim * 1.15) ? proj(x, y, z) : null;
         }
-        grid[i] = row;
-        zGrid[i] = zRow;
+        grid[ii] = row;
+        zGrid[ii] = zRow;
       }
 
-      for (let i = 0; i < G; i++) {
-        const r0 = grid[i], r1 = grid[i + 1];
-        const zr0 = zGrid[i], zr1 = zGrid[i + 1];
-        for (let j = 0; j < G; j++) {
-          const a = r0[j], b = r1[j], c = r1[j + 1], d = r0[j + 1];
+      for (let ii = 0; ii < G; ii++) {
+        const r0 = grid[ii], r1 = grid[ii + 1];
+        const zr0 = zGrid[ii], zr1 = zGrid[ii + 1];
+        for (let jj = 0; jj < G; jj++) {
+          const a = r0[jj], b = r1[jj], c = r1[jj + 1], d = r0[jj + 1];
           if (a && b && c && d) {
-            // Tính pháp tuyến thực tế của ô lưới để đổ bóng theo nguồn sáng ảo
-            const dzx = (zr1[j] - zr0[j]) / dx;
-            const dzy = (zr0[j + 1] - zr0[j]) / dy;
+            const dzx = (zr1[jj] - zr0[jj]) / dx;
+            const dzy = (zr0[jj + 1] - zr0[jj]) / dy;
             const nLen = Math.hypot(-dzx, -dzy, 1);
             const dot = Math.abs((-dzx * lx - dzy * ly + lz) / nLen);
             const bIdx = Math.max(0, Math.min(7, Math.floor(dot * 7.99)));
@@ -1921,62 +2016,44 @@
       }
     }
 
-    // 3. Hệ trục RGB (Ox Đỏ, Oy Xanh lá, Oz Xanh dương) chia đoạn theo chiều sâu
-    const axesDef = [
-      { dir: [1, 0, 0], c: '#dc2626', l: 'x' },
-      { dir: [0, 1, 0], c: '#16a34a', l: 'y' },
-      { dir: [0, 0, 1], c: '#2563eb', l: 'z' }
-    ];
-    const AX_SEGS = 12;
-    axesDef.forEach(ax => {
-      for (let s = 0; s < AX_SEGS; s++) {
-        const t0 = -L + (2 * L * s) / AX_SEGS;
-        const t1 = -L + (2 * L * (s + 1)) / AX_SEGS;
-        const p0 = proj(ax.dir[0] * t0, ax.dir[1] * t0, ax.dir[2] * t0);
-        const p1 = proj(ax.dir[0] * t1, ax.dir[1] * t1, ax.dir[2] * t1);
-        const isPos = (t0 + t1) >= 0;
-        prims.push({
-          t: 'seg', p0, p1,
-          c: ax.c,
-          dash: !isPos,
-          lw: isPos ? (projMode ? 2.8 : 2.2) : 1.3,
-          z: (p0.d + p1.d) * 0.5 + 0.03
-        });
-      }
-    });
-
+    // Chèn mặt đáy Oxy tại độ sâu z = 0 chuẩn xác (vẽ sau phần dưới, trước phần trên)
+    const oDepth = proj(0, 0, 0).d;
+    prims.push({ t: 'floor', z: oDepth });
     prims.sort((p, q) => p.z - q.z);
 
     let lastStroke = '', lastFill = '', lastLw = -1;
     for (let k = 0; k < prims.length; k++) {
       const pr = prims[k];
-      if (pr.t === 'poly') {
-        if (pr.stroke !== lastStroke) { ctx.strokeStyle = pr.stroke; lastStroke = pr.stroke; }
-        if (pr.fill !== lastFill) { ctx.fillStyle = pr.fill; lastFill = pr.fill; }
-        if (pr.lw !== lastLw) { ctx.lineWidth = pr.lw; lastLw = pr.lw; }
-        ctx.beginPath();
-        ctx.moveTo(pr.pts[0].x, pr.pts[0].y);
-        for (let m = 1; m < pr.pts.length; m++) ctx.lineTo(pr.pts[m].x, pr.pts[m].y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      } else {
-        ctx.save();
-        ctx.strokeStyle = pr.c;
-        ctx.lineWidth = pr.lw;
-        if (pr.dash) { ctx.globalAlpha = 0.45; ctx.setLineDash([4, 4]); }
-        ctx.beginPath();
-        ctx.moveTo(pr.p0.x, pr.p0.y);
-        ctx.lineTo(pr.p1.x, pr.p1.y);
-        ctx.stroke();
-        ctx.restore();
-        lastStroke = ''; lastLw = -1;
+      if (pr.t === 'floor') {
+        drawOxyFloor();
+        lastStroke = ''; lastFill = ''; lastLw = -1;
+        continue;
       }
+      if (pr.stroke !== lastStroke) { ctx.strokeStyle = pr.stroke; lastStroke = pr.stroke; }
+      if (pr.fill !== lastFill) { ctx.fillStyle = pr.fill; lastFill = pr.fill; }
+      if (pr.lw !== lastLw) { ctx.lineWidth = pr.lw; lastLw = pr.lw; }
+      ctx.beginPath();
+      ctx.moveTo(pr.pts[0].x, pr.pts[0].y);
+      for (let m = 1; m < pr.pts.length; m++) ctx.lineTo(pr.pts[m].x, pr.pts[m].y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
     }
 
-    // 4. Lớp nét ưu tiên trên cùng (Z-ordering): Mũi tên, nhãn trục, điểm 0D & đường gióng
+    // 3. Vẽ 3 trục Ox, Oy, Oz với cơ chế tự động nét đứt khi bị khuất (như GeoGebra!)
+    const axesDef = [
+      { dir: [1, 0, 0], c: '#dc2626', l: 'x' },
+      { dir: [0, 1, 0], c: '#16a34a', l: 'y' },
+      { dir: [0, 0, 1], c: '#2563eb', l: 'z' }
+    ];
     const oPt = proj(0, 0, 0);
     axesDef.forEach(ax => {
+      drawSmartSegment(
+        [-L * ax.dir[0], -L * ax.dir[1], -L * ax.dir[2]],
+        [ L * ax.dir[0],  L * ax.dir[1],  L * ax.dir[2]],
+        ax.c, projMode ? 2.6 : 2.0, 16
+      );
+
       const posPt = proj(ax.dir[0] * L, ax.dir[1] * L, ax.dir[2] * L);
       const ang = Math.atan2(posPt.y - oPt.y, posPt.x - oPt.x);
       ctx.fillStyle = ax.c;
@@ -1987,17 +2064,19 @@
       ctx.closePath();
       ctx.fill();
 
-      ctx.fillStyle = '#475569';
-      ctx.font = projMode ? '700 12px ui-monospace, SFMono-Regular, Menlo, monospace' : '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = ax.c;
+      ctx.font = projMode ? '700 11px ui-monospace, SFMono-Regular, Menlo, monospace' : '10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (let t = -4; t <= 4; t += 2) {
         if (t === 0) continue;
         const tp = proj(ax.dir[0] * t, ax.dir[1] * t, ax.dir[2] * t);
-        ctx.fillText(String(t), tp.x + 7, tp.y + 8);
+        ctx.beginPath();
+        ctx.arc(tp.x, tp.y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillText(String(t), tp.x + 8, tp.y + 8);
       }
 
-      ctx.fillStyle = ax.c;
       ctx.font = projMode ? 'italic 700 18px Georgia, serif' : 'italic 700 15px Georgia, serif';
       ctx.fillText(ax.l, posPt.x + 13 * Math.cos(ang), posPt.y + 13 * Math.sin(ang));
     });
@@ -2011,19 +2090,90 @@
     ctx.textBaseline = 'top';
     ctx.fillText('O', oPt.x - 6, oPt.y + 4);
 
-    pts3D.forEach(({ it, px, py, pz }) => {
-      const pM = proj(px, py, pz), pXY = proj(px, py, 0), pZ = proj(0, 0, pz);
-      ctx.save();
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(pM.x, pM.y); ctx.lineTo(pXY.x, pXY.y);
-      ctx.moveTo(pM.x, pM.y); ctx.lineTo(pZ.x, pZ.y);
-      ctx.stroke();
-      ctx.restore();
+    // 4. Đường thẳng tham số 3D (tự động chuyển nét đứt khi đi qua sau mặt phẳng!)
+    lines3D.forEach(it => {
+      const tMin = -6, tMax = 6, N = 28;
+      const dt = (tMax - tMin) / N;
+      for (let s = 0; s < N; s++) {
+        const t0 = tMin + s * dt, t1 = t0 + dt;
+        const x0 = it.ptFns[0](t0, P), y0 = it.ptFns[1](t0, P), z0 = it.ptFns[2](t0, P);
+        const x1 = it.ptFns[0](t1, P), y1 = it.ptFns[1](t1, P), z1 = it.ptFns[2](t1, P);
+        if (!isFinite(x0) || !isFinite(x1)) continue;
+        if (Math.max(Math.abs(x0), Math.abs(y0), Math.abs(z0)) > L * 1.4 && Math.max(Math.abs(x1), Math.abs(y1), Math.abs(z1)) > L * 1.4) continue;
+        const occ = isOccluded(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1));
+        const s0 = proj(x0, y0, z0), s1 = proj(x1, y1, z1);
+        ctx.save();
+        ctx.strokeStyle = it.color;
+        ctx.lineWidth = projMode ? 2.8 : 2.2;
+        if (occ) { ctx.setLineDash([5, 4]); ctx.globalAlpha = 0.72; }
+        ctx.beginPath();
+        ctx.moveTo(s0.x, s0.y);
+        ctx.lineTo(s1.x, s1.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
 
+    // 5. Vectơ 3D từ O
+    vecs3D.forEach(({ it, px, py, pz }) => {
+      drawSmartSegment([0, 0, 0], [px, py, pz], it.color, projMode ? 3.0 : 2.4, 14);
+      const p0 = proj(0, 0, 0), p1 = proj(px, py, pz);
+      const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
       ctx.fillStyle = it.color;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p1.x - 11 * Math.cos(ang - 0.35), p1.y - 11 * Math.sin(ang - 0.35));
+      ctx.lineTo(p1.x - 11 * Math.cos(ang + 0.35), p1.y - 11 * Math.sin(ang + 0.35));
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = projMode ? '700 13px ui-monospace, SFMono-Regular, Menlo, monospace' : '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+      ctx.fillText(`${it.ptLabel}[${fmtVal(px)};${fmtVal(py)};${fmtVal(pz)}]`, p1.x + 8, p1.y - 4);
+    });
+
+    // 6. Vẽ hình hộp tọa độ 3D (nét đứt động cho cạnh khuất khi xoay) cho Điểm & Điểm chạy M
+    const drawPointBox = (x, y, z, color, label) => {
+      const boxEdges = [
+        [[0,0,0],[x,0,0], [0,1,0],[0,0,1]], [[0,0,0],[0,y,0], [1,0,0],[0,0,1]], [[0,0,0],[0,0,z], [1,0,0],[0,1,0]],
+        [[x,0,0],[x,y,0], [1,0,0],[0,0,1]], [[x,0,0],[x,0,z], [1,0,0],[0,1,0]],
+        [[0,y,0],[x,y,0], [0,1,0],[0,0,1]], [[0,y,0],[0,y,z], [1,0,0],[0,1,0]],
+        [[0,0,z],[x,0,z], [0,1,0],[0,0,1]], [[0,0,z],[0,y,z], [1,0,0],[0,0,1]],
+        [[x,y,0],[x,y,z], [1,0,0],[0,1,0]], [[x,0,z],[x,y,z], [1,0,0],[0,0,1]], [[0,y,z],[x,y,z], [0,1,0],[0,0,1]]
+      ];
+      const sx = x >= 0 ? 1 : -1, sy = y >= 0 ? 1 : -1, sz = z >= 0 ? 1 : -1;
+      // 3 cặp mặt đối diện của hình hộp: kiểm tra mặt nào quay về camera
+      const fX0 = (-sx * camVx) > 0, fX1 = (sx * camVx) > 0;
+      const fY0 = (-sy * camVy) > 0, fY1 = (sy * camVy) > 0;
+      const fZ0 = (-sz * camVz) > 0, fZ1 = (sz * camVz) > 0;
+
+      const faceVis = [
+        [fY0, fZ0], [fX0, fZ0], [fX0, fY0],
+        [fX1, fZ0], [fX1, fY0],
+        [fY1, fZ0], [fY1, fX0],
+        [fY0, fZ1], [fX0, fZ1],
+        [fX1, fY1], [fX1, fZ1], [fY1, fZ1]
+      ];
+
+      for (let e = 0; e < boxEdges.length; e++) {
+        const pA = boxEdges[e][0], pB = boxEdges[e][1];
+        if (Math.hypot(pB[0]-pA[0], pB[1]-pA[1], pB[2]-pA[2]) < 1e-4) continue;
+        const midX = 0.5 * (pA[0] + pB[0]), midY = 0.5 * (pA[1] + pB[1]), midZ = 0.5 * (pA[2] + pB[2]);
+        const visibleByBox = faceVis[e][0] || faceVis[e][1];
+        const hidden = !visibleByBox || isOccluded(midX, midY, midZ);
+        const sA = proj(pA[0], pA[1], pA[2]), sB = proj(pB[0], pB[1], pB[2]);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = hidden ? 1.25 : 1.7;
+        if (hidden) { ctx.setLineDash([4, 4]); ctx.globalAlpha = 0.65; }
+        ctx.beginPath();
+        ctx.moveTo(sA.x, sA.y);
+        ctx.lineTo(sB.x, sB.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const pM = proj(x, y, z);
+      ctx.fillStyle = color;
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2.2;
       ctx.beginPath();
@@ -2035,7 +2185,11 @@
       ctx.font = projMode ? '700 13px ui-monospace, SFMono-Regular, Menlo, monospace' : '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
-      ctx.fillText(`${it.ptLabel}(${fmtVal(px)};${fmtVal(py)};${fmtVal(pz)})`, pM.x + 8, pM.y - 5);
+      ctx.fillText(label, pM.x + 8, pM.y - 5);
+    };
+
+    pts3D.forEach(({ it, px, py, pz }) => {
+      drawPointBox(px, py, pz, it.color, `${it.ptLabel}(${fmtVal(px)};${fmtVal(py)};${fmtVal(pz)})`);
     });
 
     const fnOnlyList = State.list3D.filter(f => (f.kind === 'fn' || f.kind === 'plane') && f.fn);
@@ -2045,30 +2199,7 @@
       const xm = tr.x, ym = tr.y;
       const zmVal = target.fn(xm, ym, P);
       if (isFinite(zmVal)) {
-        const pM = proj(xm, ym, zmVal), pXY = proj(xm, ym, 0), pZ = proj(0, 0, zmVal);
-        ctx.save();
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(pM.x, pM.y); ctx.lineTo(pXY.x, pXY.y);
-        ctx.moveTo(pM.x, pM.y); ctx.lineTo(pZ.x, pZ.y);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.fillStyle = target.color;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.arc(pM.x, pM.y, projMode ? 7 : 5.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#0f172a';
-        ctx.font = projMode ? '700 13px ui-monospace, SFMono-Regular, Menlo, monospace' : '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(`M(${fmtVal(xm)};${fmtVal(ym)};${fmtVal(zmVal)})`, pM.x + 8, pM.y - 6);
+        drawPointBox(xm, ym, zmVal, target.color, `M(${fmtVal(xm)};${fmtVal(ym)};${fmtVal(zmVal)})`);
       }
     }
   }
@@ -2208,12 +2339,37 @@
       const xMin = -L, xMax = L, yMin = -L, yMax = L, zLim = L;
       const G = 16;
       const dx = (xMax - xMin) / G, dy = (yMax - yMin) / G;
+      const ptsArr = [], vecsArr = [], planesArr = [];
       State.list3D.forEach((it, idx) => {
         if (it.kind === 'point' && it.ptFns) {
           const px = it.ptFns[0](0, 0, P), py = it.ptFns[1](0, 0, P), pz = it.ptFns[2](0, 0, P);
+          if (isFinite(px) && isFinite(py) && isFinite(pz)) ptsArr.push({ label: it.ptLabel, x: px, y: py, z: pz });
           cards.push(`
             <div class="info-card">
               <div class="info-head"><span class="dot" style="background:${it.color}"></span>Điểm ${it.ptLabel}(${fmtVal(px)} ; ${fmtVal(py)} ; ${fmtVal(pz)})</div>
+            </div>
+          `);
+          return;
+        }
+        if (it.kind === 'vector' && it.ptFns) {
+          const px = it.ptFns[0](0, 0, P), py = it.ptFns[1](0, 0, P), pz = it.ptFns[2](0, 0, P);
+          if (isFinite(px) && isFinite(py) && isFinite(pz)) vecsArr.push({ label: it.ptLabel, x: px, y: py, z: pz });
+          const len = Math.hypot(px, py, pz);
+          cards.push(`
+            <div class="info-card">
+              <div class="info-head"><span class="dot" style="background:${it.color}"></span>Vectơ ${it.ptLabel}[${fmtVal(px)} ; ${fmtVal(py)} ; ${fmtVal(pz)}]</div>
+              <div class="info-body">• Độ dài |${it.ptLabel}| = <b>${fmtVal(len)}</b></div>
+            </div>
+          `);
+          return;
+        }
+        if (it.kind === 'plane' && it.planeCoefFn) {
+          const cf = it.planeCoefFn(P);
+          planesArr.push({ label: `mp(${idx + 1})`, cf });
+          cards.push(`
+            <div class="info-card">
+              <div class="info-head"><span class="dot" style="background:${it.color}"></span>Mặt phẳng ${it.expr}</div>
+              <div class="info-body">• Vectơ pháp tuyến: <b>n(${fmtVal(cf.a)} ; ${fmtVal(cf.b)} ; ${fmtVal(cf.c)})</b></div>
             </div>
           `);
           return;
@@ -2241,6 +2397,34 @@
           </div>
         `);
       });
+      const solverLines = [];
+      if (ptsArr.length >= 2) {
+        const A = ptsArr[0], B = ptsArr[1];
+        const distAB = Math.hypot(B.x - A.x, B.y - A.y, B.z - A.z);
+        solverLines.push(`• Độ dài <b>${A.label}${B.label} = ${fmtVal(distAB)}</b> | Trung điểm <b>(${fmtVal((A.x+B.x)/2)} ; ${fmtVal((A.y+B.y)/2)} ; ${fmtVal((A.z+B.z)/2)})</b>`);
+      }
+      if (vecsArr.length >= 2) {
+        const u = vecsArr[0], v = vecsArr[1];
+        const dotUV = u.x * v.x + u.y * v.y + u.z * v.z;
+        const cx = u.y * v.z - u.z * v.y, cy = u.z * v.x - u.x * v.z, cz = u.x * v.y - u.y * v.x;
+        const cosA = dotUV / ((Math.hypot(u.x, u.y, u.z) * Math.hypot(v.x, v.y, v.z)) || 1);
+        const deg = Math.acos(Math.max(-1, Math.min(1, cosA))) * 180 / Math.PI;
+        solverLines.push(`• <b>${u.label}·${v.label} = ${fmtVal(dotUV)}</b> (góc ≈ <b>${deg.toFixed(1)}°</b>)`);
+        solverLines.push(`• Tích có hướng <b>[${u.label}, ${v.label}] = (${fmtVal(cx)} ; ${fmtVal(cy)} ; ${fmtVal(cz)})</b>`);
+      }
+      if (ptsArr.length >= 1 && planesArr.length >= 1) {
+        const A = ptsArr[0], { cf } = planesArr[0];
+        const dAP = Math.abs(cf.a * A.x + cf.b * A.y + cf.c * A.z + cf.d) / (Math.hypot(cf.a, cf.b, cf.c) || 1);
+        solverLines.push(`• Khoảng cách <b>d(${A.label}, (P)) = ${fmtVal(dAP)}</b>`);
+      }
+      if (solverLines.length) {
+        cards.unshift(`
+          <div class="info-card" style="border-color:var(--primary-border);background:var(--primary-soft)">
+            <div class="info-head" style="color:var(--primary)">Giải nhanh Hình học Oxyz</div>
+            <div class="info-body">${solverLines.join('<br>')}</div>
+          </div>
+        `);
+      }
     }
 
     State.reports = cards;
